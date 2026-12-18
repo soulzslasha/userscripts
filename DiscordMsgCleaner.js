@@ -2,14 +2,11 @@
     const CONFIG = {
         historyMinDelay: 1300,
         historyMaxDelay: 2200,
-
         deleteMinDelay: 2200,
         deleteMaxDelay: 3500,
-
         pauseEvery: 25,
         extraPauseMin: 10000,
         extraPauseMax: 16000,
-
         pageSize: 100
     };
 
@@ -25,142 +22,102 @@
         );
 
     try {
-        if (!window.Vencord?.Webpack) {
-            throw new Error(
-                "Vencord.Webpack não foi encontrado. Execute pelo DevTools do Discord com Vencord carregado."
-            );
+        let DiscordToken = (() => {
+  const w = webpackChunkdiscord_app;
+  w.push([[Symbol()], {}, o => {
+    try {
+      Object.values(o.c).some(e => e.exports?.setToken && (w.t = e.exports.getToken()));
+    } catch {}
+  }]);
+  return w.t;
+})();
+
+        if (!DiscordToken || !DiscordToken.trim()) {
+            throw new Error("Token not provided or invalid.");
         }
 
-        const { findByProps, find } = Vencord.Webpack;
-
-
-
-        const UserStore =
-            findByProps("getCurrentUser", "getUser") ??
-            findByProps("getCurrentUser");
-
-        if (!UserStore?.getCurrentUser) {
-            throw new Error("Não consegui localizar o UserStore.");
-        }
-
-        const me = UserStore.getCurrentUser();
-
-        if (!me?.id) {
-            throw new Error("Não consegui identificar sua conta.");
-        }
-
-   
-
-        const RestAPI = find(
-            m =>
-                m &&
-                typeof m === "object" &&
-                typeof m.get === "function" &&
-                typeof m.del === "function" &&
-                typeof m.put === "function"
-        );
-
-        if (!RestAPI) {
-            throw new Error("Não consegui localizar o RestAPI.");
-        }
-
-
-
-        const path = location.pathname
-            .split("/")
-            .filter(Boolean);
-
+        const path = location.pathname.split("/").filter(Boolean);
         if (path[0] !== "channels" || !path[2]) {
-            throw new Error(
-                "Abra primeiro o canal em que deseja apagar as mensagens."
-            );
+            throw new Error("Please open the channel where you want to delete messages first.");
         }
-
         const channelId = path[2];
 
-        log(`Conta: ${me.username} (${me.id})`);
-        log(`Canal atual: ${channelId}`);
+        const userRes = await fetch("https://discord.com/api/v9/users/@me", {
+            headers: { "Authorization": DiscordToken.trim() }
+        });
+        
+        if (!userRes.ok) {
+            throw new Error("Invalid or expired token. Please check and try again.");
+        }
+        
+        const me = await userRes.json();
 
-
+        log(`Account: ${me.username} (${me.id})`);
+        log(`Current channel: ${channelId}`);
 
         const accepted = confirm(
-`DELETE MY MESSAGES
+`DELETE MY MESSAGES (WEB - MANUAL)
 
-Este script vai:
+This script will:
+• scan the history of the current channel
+• locate ONLY messages sent by you
+• delete those messages permanently
 
-• percorrer o histórico do canal atual
-• localizar SOMENTE mensagens enviadas por você
-• apagar essas mensagens permanentemente
-
-Conta:
+Account:
 ${me.username}
 
 Channel ID:
 ${channelId}
 
-Deseja continuar?`
+Do you want to continue?`
         );
 
         if (!accepted) {
-            log("Cancelado.", "#f0b232");
+            log("Cancelled.", "#f0b232");
             return;
         }
 
-
-
         window.stopDeleteMyMessages = false;
 
-        console.log(
-            "%cPara PARAR, execute:",
-            "font-weight:bold;color:#ed4245"
-        );
+        console.log("%cTo STOP, run:", "font-weight:bold;color:#ed4245");
+        console.log("%cwindow.stopDeleteMyMessages = true", "font-size:16px;color:#ed4245");
 
-        console.log(
-            "%cwindow.stopDeleteMyMessages = true",
-            "font-size:16px;color:#ed4245"
-        );
-
-
-        log("Procurando suas mensagens...");
+        log("Searching for your messages...");
 
         let before = null;
         let scanned = 0;
-
         const messagesToDelete = [];
 
         while (!window.stopDeleteMyMessages) {
-
-            const query = {
-                limit: CONFIG.pageSize
-            };
-
+            let url = `https://discord.com/api/v9/channels/${channelId}/messages?limit=${CONFIG.pageSize}`;
             if (before) {
-                query.before = before;
+                url += `&before=${before}`;
             }
 
             let response;
-
             try {
-                response = await RestAPI.get({
-                    url: `/channels/${channelId}/messages`,
-                    query,
-                    retries: 5
+                response = await fetch(url, {
+                    headers: { "Authorization": token.trim() }
                 });
+
+                if (!response.ok) {
+                    if (response.status === 429) {
+                        const data = await response.json();
+                        const retryAfter = (data.retry_after || 5) * 1000;
+                        log(`Rate limit reached on history. Waiting ${retryAfter / 1000}s...`, "#f0b232");
+                        await sleep(retryAfter);
+                        continue;
+                    }
+                    throw new Error(`HTTP error: ${response.status}`);
+                }
             } catch (error) {
-
-                console.error(
-                    "[DeleteMyMessages] Erro buscando histórico:",
-                    error
-                );
-
-                log("Pausa de 15 segundos após erro...", "#f0b232");
-
+                console.error("[DeleteMyMessages] Error fetching history:", error);
+                log("Pausing for 15 seconds after error...", "#f0b232");
                 await sleep(15000);
-
                 continue;
             }
 
-            const messages = response?.body;
+            const messages = await response.json();
 
             if (!Array.isArray(messages) || messages.length === 0) {
                 break;
@@ -169,16 +126,10 @@ Deseja continuar?`
             scanned += messages.length;
 
             for (const message of messages) {
-
-                if (
-                    message?.author?.id === me.id &&
-                    message?.id
-                ) {
+                if (message?.author?.id === me.id && message?.id) {
                     messagesToDelete.push({
                         id: message.id,
-                        timestamp:
-                            message.timestamp ??
-                            null
+                        timestamp: message.timestamp ?? null
                     });
                 }
             }
@@ -186,7 +137,7 @@ Deseja continuar?`
             before = messages[messages.length - 1].id;
 
             log(
-                `Escaneadas: ${scanned} | Suas mensagens encontradas: ${messagesToDelete.length}`,
+                `Scanned: ${scanned} | Your messages found: ${messagesToDelete.length}`,
                 "#57F287"
             );
 
@@ -194,167 +145,83 @@ Deseja continuar?`
                 break;
             }
 
-            await sleep(
-                randomDelay(
-                    CONFIG.historyMinDelay,
-                    CONFIG.historyMaxDelay
-                )
-            );
+            await sleep(randomDelay(CONFIG.historyMinDelay, CONFIG.historyMaxDelay));
         }
 
         if (window.stopDeleteMyMessages) {
-            log("Interrompido pelo usuário.", "#f0b232");
+            log("Interrupted by user.", "#f0b232");
             return;
         }
 
-        log(
-            `Busca concluída. ${messagesToDelete.length} mensagens serão apagadas.`,
-            "#57F287"
-        );
+        log(`Scan complete. ${messagesToDelete.length} messages will be deleted.`, "#57F287");
 
         if (messagesToDelete.length === 0) {
-            log("Nenhuma mensagem sua encontrada.", "#57F287");
+            log("No messages of yours found.", "#57F287");
             return;
         }
 
-     
-
         await sleep(3000);
-
 
         let deleted = 0;
         let failed = 0;
 
-        for (
-            let i = 0;
-            i < messagesToDelete.length;
-            i++
-        ) {
-
+        for (let i = 0; i < messagesToDelete.length; i++) {
             if (window.stopDeleteMyMessages) {
-                log("Processo interrompido.", "#f0b232");
+                log("Process interrupted.", "#f0b232");
                 break;
             }
 
-            const message =
-                messagesToDelete[i];
-
+            const message = messagesToDelete[i];
             let success = false;
 
-            while (
-                !success &&
-                !window.stopDeleteMyMessages
-            ) {
-
+            while (!success && !window.stopDeleteMyMessages) {
                 try {
-
-                    await RestAPI.del({
-                        url:
-                            `/channels/${channelId}/messages/${message.id}`,
-                        retries: 5
+                    const delRes = await fetch(`https://discord.com/api/v9/channels/${channelId}/messages/${message.id}`, {
+                        method: "DELETE",
+                        headers: { "Authorization": token.trim() }
                     });
 
-                    deleted++;
-                    success = true;
-
-                    log(
-                        `Apagada ${deleted}/${messagesToDelete.length}`,
-                        "#57F287"
-                    );
-
-                } catch (error) {
-
-                    const retryAfter =
-                        error?.body?.retry_after ??
-                        error?.retry_after ??
-                        error?.response?.body?.retry_after;
-
-                    if (retryAfter) {
-
-                        const retryMs =
-                            Math.ceil(
-                                Number(retryAfter) * 1000
-                            ) + 1500;
-
-                        log(
-                            `Rate limit. Aguardando ${(retryMs / 1000).toFixed(1)}s...`,
-                            "#f0b232"
-                        );
-
-                        await sleep(retryMs);
-
+                    if (delRes.status === 204 || delRes.ok) {
+                        deleted++;
+                        success = true;
+                        log(`Deleted ${deleted}/${messagesToDelete.length}`, "#57F287");
+                    } else if (delRes.status === 429) {
+                        const data = await delRes.json();
+                        const retryAfter = Math.ceil((data.retry_after || 2) * 1000) + 1500;
+                        log(`Rate limit. Waiting ${(retryAfter / 1000).toFixed(1)}s...`, "#f0b232");
+                        await sleep(retryAfter);
                         continue;
+                    } else {
+                        throw new Error(`HTTP error: ${delRes.status}`);
                     }
-
-                    console.error(
-                        `[DeleteMyMessages] Falha ao apagar ${message.id}:`,
-                        error
-                    );
-
+                } catch (error) {
+                    console.error(`[DeleteMyMessages] Failed to delete ${message.id}:`, error);
                     failed++;
                     success = true;
                 }
             }
 
+            await sleep(randomDelay(CONFIG.deleteMinDelay, CONFIG.deleteMaxDelay));
 
-
-            await sleep(
-                randomDelay(
-                    CONFIG.deleteMinDelay,
-                    CONFIG.deleteMaxDelay
-                )
-            );
-
-     
-
-            if (
-                deleted > 0 &&
-                deleted % CONFIG.pauseEvery === 0
-            ) {
-
-                const extraPause =
-                    randomDelay(
-                        CONFIG.extraPauseMin,
-                        CONFIG.extraPauseMax
-                    );
-
-                log(
-                    `Pausa preventiva de ${(extraPause / 1000).toFixed(1)}s...`,
-                    "#5865F2"
-                );
-
+            if (deleted > 0 && deleted % CONFIG.pauseEvery === 0) {
+                const extraPause = randomDelay(CONFIG.extraPauseMin, CONFIG.extraPauseMax);
+                log(`Preventive pause of ${(extraPause / 1000).toFixed(1)}s...`, "#5865F2");
                 await sleep(extraPause);
             }
         }
 
-      
-
         console.log("");
-        console.log(
-            "%c================================",
-            "color:#5865F2"
-        );
-
-        log("FINALIZADO", "#57F287");
-
+        console.log("%c================================", "color:#5865F2");
+        log("FINISHED", "#57F287");
         console.log({
-            mensagensEscaneadas: scanned,
-            mensagensEncontradas:
-                messagesToDelete.length,
-            mensagensApagadas: deleted,
-            falhas: failed
+            scannedMessages: scanned,
+            foundMessages: messagesToDelete.length,
+            deletedMessages: deleted,
+            failures: failed
         });
-
-        console.log(
-            "%c================================",
-            "color:#5865F2"
-        );
+        console.log("%c================================", "color:#5865F2");
 
     } catch (error) {
-
-        console.error(
-            "[DeleteMyMessages] ERRO:",
-            error
-        );
+        console.error("[DeleteMyMessages] ERROR:", error);
     }
 })();
